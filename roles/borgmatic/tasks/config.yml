@@ -24,11 +24,11 @@
       keep_yearly: "{{ borgmatic_keep_yearly }}"
 
 - name: "Add Uptime Kuma configuration"
-  when: borgmatic_uptime_kuma
+  when: borgmatic_uptime_kuma | default({}, true) | length > 0
   ansible.builtin.set_fact:
     borgmatic_composite_config: "{{ borgmatic_composite_config | combine({'uptime_kuma': borgmatic_uptime_kuma}) }}"
 
 - name: "Add Loki configuration"
-  when: borgmatic_loki
+  when: borgmatic_loki | default({}, true) | length > 0
   ansible.builtin.set_fact:
     borgmatic_composite_config: "{{ borgmatic_composite_config | combine({'loki': borgmatic_loki}) }}"

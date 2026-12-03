@@ -14,5 +14,13 @@ borgmatic_keep_daily: 3
 borgmatic_keep_weekly: 3
 borgmatic_keep_monthly: 1
 borgmatic_keep_yearly: 0
-borgmatic_uptime_kuma:
-borgmatic_loki:
+borgmatic_uptime_kuma: {}
+borgmatic_loki: {}
+borgmatic_install_dir: /opt/borgmatic
+borgmatic_pip_version: ""            # "" = последняя; или например "2.1.10"
+borgmatic_python: >-
+  {{ 'python3.11' if ansible_os_family == 'RedHat' else 'python3' }}
+
+# package | binary
+borgmatic_borg_install_method: >-
+  {{ 'package' if ansible_os_family == 'RedHat' else 'binary' }}
