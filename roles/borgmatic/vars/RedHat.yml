@@ -1,0 +1,8 @@
+---
+borgmatic_system_packages:
+  - openssh-clients
+  - python3.11
+  - python3.11-pip
+  - policycoreutils-python-utils
+borgmatic_borg_package: borgbackup
+borgmatic_borg_expected: "1.2"

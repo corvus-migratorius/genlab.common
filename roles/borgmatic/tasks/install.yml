@@ -1,66 +1,118 @@
 ---
-- name: "Ensure that system dependencies are installed"
-  ansible.builtin.apt:
-    name:
-      - openssh-client
-      - python3-pip
-      - python3-venv
+- name: "Load OS-specific variables"
+  ansible.builtin.include_vars: "{{ ansible_os_family }}.yml"
+
+- name: "Enable EPEL (RHEL derivatives)"
+  when: ansible_os_family == "RedHat"
+  ansible.builtin.dnf:
+    name: epel-release
     state: present
+
+- name: "Ensure that system dependencies are installed"
+  ansible.builtin.package:
+    name: "{{ borgmatic_system_packages }}"
+    state: present
+
+- name: "Refresh apt cache (Debian derivatives)"
+  when: ansible_os_family == "Debian"
+  ansible.builtin.apt:
     update_cache: true
     cache_valid_time: 3600
 
-- name: "Install pipx"
+# ---------- borgmatic ----------
+- name: "Install borgmatic into a dedicated venv"
   retries: 3
-  delay: 1
+  delay: 2
+  register: _borgmatic_pip
+  until: _borgmatic_pip is succeeded
   ansible.builtin.pip:
-    name: "pipx=={{ borgmatic_pipx_version }}"
-    executable: pip3
-    break_system_packages: true
+    name: "borgmatic{{ '==' ~ borgmatic_pip_version if borgmatic_pip_version | length > 0 else '' }}"
+    state: "{{ 'present' if borgmatic_pip_version | length > 0 else 'latest' }}"
+    virtualenv: "{{ borgmatic_install_dir }}"
+    virtualenv_command: "{{ borgmatic_python }} -m venv"
 
-- name: "Ensure pipx binary is available in PATH"
-  changed_when: false
-  ansible.builtin.command:
-    cmd: pipx ensurepath
+- name: "Symlink borgmatic into /usr/bin"
+  ansible.builtin.file:
+    state: link
+    src: "{{ borgmatic_install_dir }}/bin/borgmatic"
+    dest: /usr/bin/borgmatic
+    force: true
 
-- name: "Install borgmatic via pipx"
-  retries: 3
-  delay: 1
-  environment:
-    PIPX_BIN_DIR: "{{ borgmatic_pipx_bin_dir }}"
-  community.general.pipx:
-    name: borgmatic
+# ---------- Borg ----------
+- name: "Install Borg from the distribution package"
+  when: borgmatic_borg_install_method == "package"
+  ansible.builtin.package:
+    name: "{{ borgmatic_borg_package }}"
     state: present
-    install_deps: true
 
-- name: "Install Borg if the correct version is not available"
+- name: "Get the currently installed version of Borg"
+  when: borgmatic_borg_install_method == "binary"
+  changed_when: false
+  failed_when: false
+  register: _borg_version
+  ansible.builtin.command:
+    cmd: /usr/bin/borg --version
+
+- name: "Install Borg binary from '{{ borgmatic_binary_url }}'"
+  when:
+    - borgmatic_borg_install_method == "binary"
+    - _borg_version.rc != 0 or borgmatic_version not in _borg_version.stdout
   block:
-    # we are looking for Borg installed in a directory that Max Hoesel's role exects to find it
-    - name: "Get the currently installed version of Borg"
-      changed_when: false
-      register: borgmatic_version_installed
-      ansible.builtin.command:
-        cmd: /usr/bin/borg --version
-
-    - name: "Check that the correct version of Borg is installed"
-      ansible.builtin.assert:
-        that: borgmatic_version_installed.stdout.find(borgmatic_version)
-        fail_msg: "The expected Borg version was not found: {{ borgmatic_version_installed }}"
-        success_msg: "Found the expected Borg version ({{ borgmatic_version }})"
-
-  rescue:
-    - name: "Download Borg from a custom URL: '{{ borgmatic_binary_url }}'"
+    - name: "Download and unpack Borg"
       retries: 3
-      delay: 1
+      delay: 2
+      register: _borg_unarchive
+      until: _borg_unarchive is succeeded
       ansible.builtin.unarchive:
         src: "{{ borgmatic_binary_url }}"
-        dest: "/opt/"
+        dest: /opt/
         remote_src: true
         owner: root
         group: root
         mode: "0755"
 
-    - name: "Create a symbolic link for Borg"
+    - name: "Symlink Borg into /usr/bin"
       ansible.builtin.file:
         state: link
-        src: "/opt/borg-dir/borg.exe"
-        dest: "/usr/bin/borg"
+        src: /opt/borg-dir/borg.exe
+        dest: /usr/bin/borg
+        force: true
+
+# ---------- SELinux ----------
+- name: "SELinux: label borgmatic venv executables"
+  when: ansible_selinux.status | default('disabled') == 'enabled'
+  block:
+    - name: "SELinux: fcontext for {{ borgmatic_install_dir }}/bin"
+      community.general.sefcontext:
+        target: "{{ borgmatic_install_dir }}/bin(/.*)?"
+        setype: bin_t
+        state: present
+
+    - name: "SELinux: restore contexts"
+      ansible.builtin.command:
+        cmd: "restorecon -Rv {{ borgmatic_install_dir }} /opt/borg-dir"
+      register: _restorecon
+      changed_when: _restorecon.stdout | length > 0
+      failed_when: false
+
+# ---------- Verify ----------
+- name: "Verify Borg version"
+  changed_when: false
+  register: _borg_final
+  ansible.builtin.command:
+    cmd: borg --version
+
+- name: "Check that the expected Borg version is installed"
+  vars:
+    _borg_ver: "{{ _borg_final.stdout.split() | last }}"
+    _borg_major_minor: "{{ (_borg_ver.split('.'))[:2] | join('.') }}"
+  ansible.builtin.assert:
+    that: _borg_major_minor == (borgmatic_borg_expected | string)
+    fail_msg: "Expected Borg {{ borgmatic_borg_expected }}.x, got: {{ _borg_final.stdout }}"
+    success_msg: "Found {{ _borg_final.stdout }}"
+    quiet: true
+
+- name: "Verify borgmatic runs"
+  changed_when: false
+  ansible.builtin.command:
+    cmd: /usr/bin/borgmatic --version
